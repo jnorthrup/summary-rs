@@ -71,10 +71,10 @@ impl Platform {
         match self.os {
             Os::Linux => {
                 let xdg = env::var("XDG_CACHE_HOME").unwrap_or_else(|_| format!("{home}/.cache"));
-                format!("{xdg}/summarize2")
+                format!("{xdg}/summary")
             }
-            Os::MacOS => format!("{home}/Library/Caches/summarize2"),
-            Os::Unknown => format!("{home}/.cache/summarize2"),
+            Os::MacOS => format!("{home}/Library/Caches/summary"),
+            Os::Unknown => format!("{home}/.cache/summary"),
         }
     }
 
@@ -132,14 +132,14 @@ mod tests {
         let p = Platform { os: Os::Linux, arch: Arch::X86_64 };
         let dir = p.cache_dir();
         // Should end with /summarize2
-        assert!(dir.ends_with("/summarize2"), "cache dir should end with /summarize2, got: {dir}");
+        assert!(dir.ends_with("/summary"), "cache dir should end with /summary, got: {dir}");
     }
 
     #[test]
     fn test_cache_dir_macos() {
         let p = Platform { os: Os::MacOS, arch: Arch::Arm64 };
         let dir = p.cache_dir();
-        assert!(dir.ends_with("/summarize2"), "cache dir should end with /summarize2, got: {dir}");
+        assert!(dir.ends_with("/summary"), "cache dir should end with /summary, got: {dir}");
     }
 
     #[test]

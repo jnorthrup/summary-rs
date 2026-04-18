@@ -10,7 +10,7 @@ mod whisper;
 
 use clap::Parser;
 use std::process;
-use summarize2_rs::vtt;
+use summary_rs::vtt;
 
 /// summarize2-rs: Transcribe audio or clean VTT transcripts.
 ///
