@@ -1,8 +1,8 @@
 //! End-to-end integration tests validating Rust VTT/transcript cleaning
 //! against known Python outputs from vttclean.py and clean-transcript.py.
 
-use summarize2_rs::vtt;
 use std::path::Path;
+use summary_rs::vtt;
 
 /// Helper: strip the leading timestamp ("HH:MM:SS ") from each line.
 fn strip_timestamps(text: &str) -> String {

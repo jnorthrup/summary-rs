@@ -47,7 +47,10 @@ fn main() {
     let platform = platform::Platform::detect();
 
     eprintln!("Platform: {platform}");
-    eprintln!("Using whisper.cpp build flags: {}", platform.whisper_build_flags());
+    eprintln!(
+        "Using whisper.cpp build flags: {}",
+        platform.whisper_build_flags()
+    );
 
     // Handle --clean mode for batch VTT cleaning
     if let Some(pattern) = &cli.clean_pattern {
@@ -82,7 +85,9 @@ fn main() {
     let input = match &cli.input {
         Some(i) => i.clone(),
         None => {
-            eprintln!("Usage: summarize2-rs [-i] [--clean PATTERN] [--duration SECS] <input_file_or_url>");
+            eprintln!(
+                "Usage: summarize2-rs [-i] [--clean PATTERN] [--duration SECS] <input_file_or_url>"
+            );
             eprintln!("  <input>              Path to local media file or URL");
             eprintln!("  -i                   Install dependencies only and exit");
             eprintln!("  --clean PATTERN      Clean VTT files matching glob pattern");
@@ -118,6 +123,7 @@ fn main() {
         let model_path = format!("{}/models/ggml-small.en-tdrz.bin", platform.cache_dir());
 
         whisper::run_whisper_with_speaker_turns(
+            &platform,
             &model_path,
             &output_base,
             &wav_str,
@@ -158,11 +164,10 @@ fn main() {
         if ext == "vtt" || ext == "out" {
             // VTT cleaning path
             eprintln!("Input file ({input}) is VTT or .out; cleaning transcript...");
-            let content = std::fs::read_to_string(&input)
-                .unwrap_or_else(|e| {
-                    eprintln!("Error reading {input}: {e}");
-                    process::exit(1);
-                });
+            let content = std::fs::read_to_string(&input).unwrap_or_else(|e| {
+                eprintln!("Error reading {input}: {e}");
+                process::exit(1);
+            });
             let cleaned = vtt::clean_transcript(&content, &input);
             let output_path = format!(
                 "{}_cleaned.{}",
@@ -225,12 +230,10 @@ fn main() {
             // Run whisper-cli with speaker turn injection
             let wav_file = format!("{output_base}.wav");
             let transcript_file = format!("{output_base}.vtt");
-            let model_path = format!(
-                "{}/models/ggml-small.en-tdrz.bin",
-                platform.cache_dir()
-            );
+            let model_path = format!("{}/models/ggml-small.en-tdrz.bin", platform.cache_dir());
 
             whisper::run_whisper_with_speaker_turns(
+                &platform,
                 &model_path,
                 output_base,
                 &wav_file,
@@ -244,11 +247,10 @@ fn main() {
             // Clean the transcript
             let cleaned_file = format!("{output_base}_cleaned.txt");
             eprintln!("Cleaning transcript ({transcript_file}) -> ({cleaned_file})...");
-            let raw = std::fs::read_to_string(&transcript_file)
-                .unwrap_or_else(|e| {
-                    eprintln!("Error reading {transcript_file}: {e}");
-                    process::exit(1);
-                });
+            let raw = std::fs::read_to_string(&transcript_file).unwrap_or_else(|e| {
+                eprintln!("Error reading {transcript_file}: {e}");
+                process::exit(1);
+            });
             let cleaned = vtt::clean_transcript(&raw, &transcript_file);
             std::fs::write(&cleaned_file, &cleaned).unwrap_or_else(|e| {
                 eprintln!("Error writing {cleaned_file}: {e}");
@@ -264,5 +266,3 @@ fn main() {
         process::exit(1);
     }
 }
-
-

@@ -9,8 +9,9 @@
 //! Model download uses a multi-tool fallback: aria2c -> curl -> wget,
 //! with file-size validation (>= 10 MB) and automatic re-download on failure.
 
+use std::collections::HashSet;
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 
 use crate::download::has_command;
@@ -50,6 +51,15 @@ pub struct Dependency {
     pub cmd_name: String,
     /// How to install this dependency.
     pub source: DepSource,
+}
+
+/// A validated whisper-cli runtime configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhisperCliRuntime {
+    /// Absolute path to the usable whisper-cli binary.
+    pub path: String,
+    /// Optional DYLD library path needed to launch it on macOS.
+    pub dyld_library_path: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -171,17 +181,195 @@ pub fn ensure_user_bin_in_path() {
 
 /// Ensure the whisper.cpp build directory is on PATH.
 pub fn ensure_whisper_in_path(platform: &Platform) {
-    let whisper_dir = format!("{}/whisper.cpp", platform.cache_dir());
     let path_var = env::var("PATH").unwrap_or_default();
+    let path_entries: HashSet<&str> = path_var.split(':').collect();
+    let whisper_dirs = managed_whisper_dirs(platform);
+    let missing_dirs: Vec<String> = whisper_dirs
+        .iter()
+        .filter(|dir| dir.join("whisper-cli").is_file())
+        .filter_map(|dir| {
+            let dir_str = dir.to_string_lossy().to_string();
+            (!path_entries.contains(dir_str.as_str())).then_some(dir_str)
+        })
+        .collect();
 
-    if Path::new(&whisper_dir).is_dir()
-        && Path::new(format!("{whisper_dir}/whisper-cli").as_str()).is_file()
-        && !path_var.split(':').any(|p| p == whisper_dir)
-    {
-        eprintln!("Adding {whisper_dir} to PATH");
-        let new_path = format!("{whisper_dir}:{path_var}");
+    if !missing_dirs.is_empty() {
+        eprintln!("Adding {} to PATH", missing_dirs.join(":"));
+        let new_path = if path_var.is_empty() {
+            missing_dirs.join(":")
+        } else {
+            format!("{}:{path_var}", missing_dirs.join(":"))
+        };
         env::set_var("PATH", &new_path);
     }
+}
+
+fn managed_whisper_dirs(platform: &Platform) -> Vec<PathBuf> {
+    let whisper_root = PathBuf::from(platform.cache_dir()).join("whisper.cpp");
+    vec![whisper_root.join("build").join("bin"), whisper_root]
+}
+
+fn discover_command_paths(cmd: &str) -> Vec<PathBuf> {
+    let path_var = env::var("PATH").unwrap_or_default();
+    let mut seen = HashSet::new();
+    let mut paths = Vec::new();
+
+    for dir in path_var.split(':').filter(|dir| !dir.is_empty()) {
+        let candidate = Path::new(dir).join(cmd);
+        if !candidate.is_file() {
+            continue;
+        }
+
+        let canonical = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+        let key = canonical.to_string_lossy().to_string();
+        if seen.insert(key) {
+            paths.push(canonical);
+        }
+    }
+
+    paths
+}
+
+fn whisper_cli_candidates(platform: &Platform) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+
+    for managed_dir in managed_whisper_dirs(platform) {
+        let candidate = managed_dir.join("whisper-cli");
+        if candidate.is_file() {
+            let canonical = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+            let key = canonical.to_string_lossy().to_string();
+            if seen.insert(key) {
+                candidates.push(canonical);
+            }
+        }
+    }
+
+    for candidate in discover_command_paths("whisper-cli") {
+        let key = candidate.to_string_lossy().to_string();
+        if seen.insert(key) {
+            candidates.push(candidate);
+        }
+    }
+
+    candidates
+}
+
+fn whisper_dyld_library_path(platform: &Platform, binary_path: &Path) -> Option<String> {
+    if platform.os != Os::MacOS {
+        return None;
+    }
+
+    let mut seen = HashSet::new();
+    let mut dirs = Vec::new();
+    let mut anchors = Vec::new();
+    let mut cursor = binary_path.parent();
+
+    // Cover both root-level builds (.../whisper.cpp/whisper-cli) and newer
+    // build/bin layouts (.../whisper.cpp/build/bin/whisper-cli).
+    for _ in 0..3 {
+        if let Some(path) = cursor {
+            anchors.push(path.to_path_buf());
+            cursor = path.parent();
+        } else {
+            break;
+        }
+    }
+
+    let suffixes = ["", "src", "ggml/src", "build/src", "build/ggml/src", "lib"];
+    for anchor in anchors {
+        for suffix in suffixes {
+            let dir = if suffix.is_empty() {
+                anchor.clone()
+            } else {
+                anchor.join(suffix)
+            };
+            if dir.is_dir() {
+                let dir_str = dir.to_string_lossy().to_string();
+                if seen.insert(dir_str.clone()) {
+                    dirs.push(dir_str);
+                }
+            }
+        }
+    }
+
+    for common_dir in ["/usr/local/lib", "/opt/homebrew/lib"] {
+        if Path::new(common_dir).is_dir() && seen.insert(common_dir.to_string()) {
+            dirs.push(common_dir.to_string());
+        }
+    }
+
+    if let Ok(existing) = env::var("DYLD_LIBRARY_PATH") {
+        for dir in existing.split(':').filter(|dir| !dir.is_empty()) {
+            if Path::new(dir).is_dir() && seen.insert(dir.to_string()) {
+                dirs.push(dir.to_string());
+            }
+        }
+    }
+
+    (!dirs.is_empty()).then_some(dirs.join(":"))
+}
+
+fn probe_whisper_cli(binary_path: &Path, platform: &Platform) -> Result<WhisperCliRuntime, String> {
+    let path_str = binary_path.to_string_lossy().to_string();
+    let dyld_library_path = whisper_dyld_library_path(platform, binary_path);
+
+    let mut command = process::Command::new(binary_path);
+    command
+        .arg("--help")
+        .stdout(process::Stdio::piped())
+        .stderr(process::Stdio::piped());
+
+    if let Some(path) = &dyld_library_path {
+        command.env("DYLD_LIBRARY_PATH", path);
+    }
+
+    let output = command.output().map_err(|e| format!("{path_str}: {e}"))?;
+
+    if output.status.success() {
+        return Ok(WhisperCliRuntime {
+            path: path_str,
+            dyld_library_path,
+        });
+    }
+
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let preview = combined.lines().take(8).collect::<Vec<_>>().join("\n");
+    let detail = if preview.trim().is_empty() {
+        format!("exit status {}", output.status)
+    } else {
+        preview
+    };
+
+    Err(format!("{path_str}: {detail}"))
+}
+
+/// Resolve a working whisper-cli binary for the current environment.
+pub fn resolve_whisper_cli(platform: &Platform) -> Result<WhisperCliRuntime, String> {
+    ensure_user_bin_in_path();
+    ensure_whisper_in_path(platform);
+
+    let candidates = whisper_cli_candidates(platform);
+    if candidates.is_empty() {
+        return Err("whisper-cli was not found on PATH or in the managed cache".to_string());
+    }
+
+    let mut failures = Vec::new();
+    for candidate in candidates {
+        match probe_whisper_cli(&candidate, platform) {
+            Ok(runtime) => return Ok(runtime),
+            Err(err) => failures.push(err),
+        }
+    }
+
+    Err(format!(
+        "no usable whisper-cli found:\n{}",
+        failures.join("\n")
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -231,7 +419,11 @@ fn run_cmd_capture(program: &str, args: &[&str]) -> (bool, String) {
 /// Install a single dependency according to its source type.
 ///
 /// Returns Ok(()) on success, Err with a message on failure.
-pub fn install_dependency(dep: &Dependency, platform: &Platform, all_deps: &[Dependency]) -> Result<(), String> {
+pub fn install_dependency(
+    dep: &Dependency,
+    platform: &Platform,
+    all_deps: &[Dependency],
+) -> Result<(), String> {
     eprintln!("Attempting to install {}...", dep.key);
 
     match &dep.source {
@@ -251,7 +443,10 @@ fn install_pip(dep: &Dependency, package: &str, platform: &Platform) -> Result<(
         match platform.os {
             Os::Linux => {
                 run_cmd("sudo", &["apt-get", "update"]);
-                run_cmd("sudo", &["apt-get", "install", "-y", "python3", "python3-pip"]);
+                run_cmd(
+                    "sudo",
+                    &["apt-get", "install", "-y", "python3", "python3-pip"],
+                );
             }
             Os::MacOS => {
                 run_cmd("brew", &["install", "python@3.9"]);
@@ -294,10 +489,7 @@ fn has_pip() -> bool {
 
 /// Install a system package using the platform package manager.
 fn install_sys(dep: &Dependency, package: &str, platform: &Platform) -> Result<(), String> {
-    eprintln!(
-        "Installing system package {} for {}...",
-        package, dep.key
-    );
+    eprintln!("Installing system package {} for {}...", package, dep.key);
 
     let success = match platform.pkg_manager() {
         "apt" => {
@@ -323,9 +515,7 @@ fn install_sys(dep: &Dependency, package: &str, platform: &Platform) -> Result<(
     // Verify pip command works after installing python3-pip on Linux
     if dep.key == "pip" && platform.os == Os::Linux {
         if !has_pip() {
-            return Err(
-                "Installed python3-pip but pip command still not found.".to_string(),
-            );
+            return Err("Installed python3-pip but pip command still not found.".to_string());
         }
     }
 
@@ -355,7 +545,8 @@ fn install_src(
 
     if !has_command("git") || !has_command("make") {
         return Err(
-            "git or make command not found after installation attempt. Cannot build from source.".to_string(),
+            "git or make command not found after installation attempt. Cannot build from source."
+                .to_string(),
         );
     }
 
@@ -383,7 +574,15 @@ fn install_src(
 
     // Build
     let build_flags = platform.whisper_build_flags();
-    eprintln!("Building in {} with flags: {}...", srcdir, build_flags);
+    let build_flags_display = if build_flags.is_empty() {
+        "(default)".to_string()
+    } else {
+        build_flags.to_string()
+    };
+    eprintln!(
+        "Building in {} with flags: {}...",
+        srcdir, build_flags_display
+    );
 
     // Determine parallel jobs
     let cores = num_cpus();
@@ -393,17 +592,13 @@ fn install_src(
     run_cmd("make", &["-C", &srcdir, "clean"]);
 
     // make with build flags and whisper-cli target
-    let make_success = run_cmd(
-        "make",
-        &[
-            "-C",
-            &srcdir,
-            build_flags,
-            "-j",
-            &cores_str,
-            "whisper-cli",
-        ],
-    );
+    let mut make_args = vec!["-C".to_string(), srcdir.clone()];
+    make_args.extend(build_flags.split_whitespace().map(str::to_string));
+    make_args.push("-j".to_string());
+    make_args.push(cores_str.clone());
+    make_args.push("whisper-cli".to_string());
+    let make_args_ref: Vec<&str> = make_args.iter().map(|arg| arg.as_str()).collect();
+    let make_success = run_cmd("make", &make_args_ref);
 
     if !make_success {
         return Err(format!("Failed to build {} from source.", dep.key));
@@ -450,7 +645,29 @@ pub fn check_and_install_dependencies(platform: &Platform) {
         ensure_user_bin_in_path();
         ensure_whisper_in_path(platform);
 
-        if has_command(&dep.cmd_name) {
+        if dep.key == "whisper-cli" {
+            match resolve_whisper_cli(platform) {
+                Ok(runtime) => eprintln!("whisper-cli found at {}", runtime.path),
+                Err(err) => {
+                    eprintln!("whisper-cli not usable.");
+                    eprintln!("{err}");
+                    match install_dependency(dep, platform, &deps) {
+                        Ok(()) => match resolve_whisper_cli(platform) {
+                            Ok(runtime) => eprintln!("whisper-cli ready at {}", runtime.path),
+                            Err(probe_err) => {
+                                eprintln!("Error: whisper-cli is still unusable after install.");
+                                eprintln!("{probe_err}");
+                                process::exit(1);
+                            }
+                        },
+                        Err(install_err) => {
+                            eprintln!("Error: {install_err}");
+                            process::exit(1);
+                        }
+                    }
+                }
+            }
+        } else if has_command(&dep.cmd_name) {
             eprintln!("{} found", dep.cmd_name);
         } else {
             eprintln!("{} not found.", dep.cmd_name);
@@ -485,9 +702,8 @@ pub fn check_file_size(file_path: &str, min_size: u64) -> Result<(), String> {
         return Err(format!("File does not exist: {file_path}"));
     }
 
-    let metadata = std::fs::metadata(path).map_err(|e| {
-        format!("Could not read metadata for {file_path}: {e}")
-    })?;
+    let metadata = std::fs::metadata(path)
+        .map_err(|e| format!("Could not read metadata for {file_path}: {e}"))?;
 
     let actual_size = metadata.len();
 
@@ -531,9 +747,7 @@ pub fn download_model(platform: &Platform) {
             }
             Err(msg) => {
                 eprintln!("{msg}");
-                eprintln!(
-                    "Existing model file is too small or invalid. Will attempt re-download."
-                );
+                eprintln!("Existing model file is too small or invalid. Will attempt re-download.");
                 let _ = std::fs::remove_file(&model_path);
             }
         }
@@ -704,13 +918,21 @@ mod tests {
         let deps = build_dependencies(&platform);
 
         // Should contain all dependency types
-        assert!(deps.iter().any(|d| matches!(d.source, DepSource::Pip { .. })));
-        assert!(deps.iter().any(|d| matches!(d.source, DepSource::Sys { .. })));
-        assert!(deps.iter().any(|d| matches!(d.source, DepSource::Src { .. })));
+        assert!(deps
+            .iter()
+            .any(|d| matches!(d.source, DepSource::Pip { .. })));
+        assert!(deps
+            .iter()
+            .any(|d| matches!(d.source, DepSource::Sys { .. })));
+        assert!(deps
+            .iter()
+            .any(|d| matches!(d.source, DepSource::Src { .. })));
 
         // Linux should have python3 and pip system packages
         assert!(deps.iter().any(|d| d.key == "python3"));
-        assert!(deps.iter().any(|d| d.key == "pip" && matches!(d.source, DepSource::Sys { .. })));
+        assert!(deps
+            .iter()
+            .any(|d| d.key == "pip" && matches!(d.source, DepSource::Sys { .. })));
 
         // Should have whisper-cli as src
         let whisper_dep = deps.iter().find(|d| d.key == "whisper-cli").unwrap();
@@ -736,7 +958,10 @@ mod tests {
 
     #[test]
     fn test_check_file_size_nonexistent() {
-        let result = check_file_size("/tmp/nonexistent_model_file_12345.bin", MIN_MODEL_SIZE_BYTES);
+        let result = check_file_size(
+            "/tmp/nonexistent_model_file_12345.bin",
+            MIN_MODEL_SIZE_BYTES,
+        );
         assert!(result.is_err());
         assert!(
             result.unwrap_err().contains("does not exist"),
@@ -811,8 +1036,8 @@ mod tests {
             "model path should end with models/ggml-small.en-tdrz.bin, got: {path}"
         );
         assert!(
-            path.contains("summarize2"),
-            "model path should contain summarize2 cache dir, got: {path}"
+            path.contains("summary"),
+            "model path should contain summary cache dir, got: {path}"
         );
     }
 

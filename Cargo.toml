@@ -3,6 +3,11 @@ name = "summary-rs"
 version = "0.1.0"
 edition = "2021"
 description = "Audio transcription tool with VTT cleaning and platform-aware dependency management"
+default-run = "summarize2-rs"
+
+[[bin]]
+name = "summarize2-rs"
+path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }

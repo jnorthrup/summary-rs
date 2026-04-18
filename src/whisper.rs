@@ -10,25 +10,37 @@ use std::io::Write;
 use std::path::Path;
 use std::process;
 
+use crate::deps;
+use crate::platform::Platform;
+
 /// Run whisper-cli with the appropriate flags, capture output, and return the log text.
 ///
 /// Invokes whisper-cli with `-m`, `-of`, `-tdrz`, `-ovtt` flags.
 /// Captures both stdout and stderr into a single string for later parsing.
 /// Returns the captured output on success, or an error message on failure.
 pub fn run_whisper_cli(
+    platform: &Platform,
     model_path: &str,
     output_base: &str,
     wav_file: &str,
 ) -> Result<String, String> {
+    let whisper_cli = deps::resolve_whisper_cli(platform)
+        .map_err(|e| format!("No working whisper-cli is available. {e}"))?;
+
     eprintln!("Running Whisper transcription...");
+    eprintln!("Using whisper-cli: {}", whisper_cli.path);
     eprintln!("Using model: {model_path}");
     eprintln!(
-        "Command: whisper-cli -m \"{}\" -of \"{}\" -tdrz -ovtt \"{}\"",
-        model_path, output_base, wav_file
+        "Command: {} -m \"{}\" -of \"{}\" -tdrz -ovtt \"{}\"",
+        whisper_cli.path, model_path, output_base, wav_file
     );
     eprintln!("This may take a while depending on the length of the audio...");
 
-    let output = process::Command::new("whisper-cli")
+    let mut command = process::Command::new(&whisper_cli.path);
+    if let Some(path) = &whisper_cli.dyld_library_path {
+        command.env("DYLD_LIBRARY_PATH", path);
+    }
+    let output = command
         .args([
             "-m",
             model_path,
@@ -41,7 +53,7 @@ pub fn run_whisper_cli(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output()
-        .map_err(|e| format!("Error running whisper-cli: {e}. Make sure whisper-cli is installed and in PATH."))?;
+        .map_err(|e| format!("Error running whisper-cli: {e}. Make sure whisper-cli is installed and launchable."))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -134,13 +146,14 @@ pub fn inject_speaker_turns(vtt_content: &str, speaker_turns: &[String]) -> Stri
 /// Returns `Ok(())` on success, or an error message on failure.
 /// The VTT file at `vtt_path` is modified in-place with speaker turn markers injected.
 pub fn run_whisper_with_speaker_turns(
+    platform: &Platform,
     model_path: &str,
     output_base: &str,
     wav_file: &str,
     vtt_path: &str,
 ) -> Result<String, String> {
     // Step 1: Run whisper-cli and capture output
-    let log_content = run_whisper_cli(model_path, output_base, wav_file)?;
+    let log_content = run_whisper_cli(platform, model_path, output_base, wav_file)?;
 
     // Check VTT file was created
     if !Path::new(vtt_path).exists() {
@@ -260,10 +273,7 @@ Still speaker 1
 00:00:11.000 --> 00:00:15.000
 Hello from speaker 2
 ";
-        let turns = vec![
-            "00:00:01.000".to_string(),
-            "00:00:11.000".to_string(),
-        ];
+        let turns = vec!["00:00:01.000".to_string(), "00:00:11.000".to_string()];
         let result = inject_speaker_turns(vtt, &turns);
 
         // First speaker turn should be on first text line

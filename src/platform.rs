@@ -100,11 +100,13 @@ impl Platform {
 
     /// Returns whisper.cpp build flags for the current architecture.
     pub fn whisper_build_flags(&self) -> &'static str {
-        match self.arch {
-            Arch::X86_64 => "WHISPER_CUBLAS=1",
-            Arch::Arm64 => "WHISPER_METAL=1",
-            Arch::Aarch64 => "WHISPER_COREML=1",
-            Arch::Unknown => "WHISPER_NO_ACCELERATE=1",
+        match (self.os, self.arch) {
+            (Os::MacOS, Arch::Arm64 | Arch::Aarch64) => "WHISPER_METAL=1 WHISPER_COREML=1",
+            (Os::MacOS, Arch::X86_64) => "WHISPER_COREML=1",
+            (_, Arch::X86_64) => "WHISPER_CUBLAS=1",
+            (_, Arch::Arm64) => "WHISPER_METAL=1",
+            (_, Arch::Aarch64) => "WHISPER_COREML=1",
+            (_, Arch::Unknown) => "WHISPER_NO_ACCELERATE=1",
         }
     }
 }
@@ -124,40 +126,102 @@ mod tests {
         let p = Platform::detect();
         // On any reasonable CI or dev machine, OS should be known
         assert_ne!(p.os, Os::Unknown, "OS should be detected on a real machine");
-        assert_ne!(p.arch, Arch::Unknown, "Arch should be detected on a real machine");
+        assert_ne!(
+            p.arch,
+            Arch::Unknown,
+            "Arch should be detected on a real machine"
+        );
     }
 
     #[test]
     fn test_cache_dir_linux() {
-        let p = Platform { os: Os::Linux, arch: Arch::X86_64 };
+        let p = Platform {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
         let dir = p.cache_dir();
         // Should end with /summarize2
-        assert!(dir.ends_with("/summary"), "cache dir should end with /summary, got: {dir}");
+        assert!(
+            dir.ends_with("/summary"),
+            "cache dir should end with /summary, got: {dir}"
+        );
     }
 
     #[test]
     fn test_cache_dir_macos() {
-        let p = Platform { os: Os::MacOS, arch: Arch::Arm64 };
+        let p = Platform {
+            os: Os::MacOS,
+            arch: Arch::Arm64,
+        };
         let dir = p.cache_dir();
-        assert!(dir.ends_with("/summary"), "cache dir should end with /summary, got: {dir}");
+        assert!(
+            dir.ends_with("/summary"),
+            "cache dir should end with /summary, got: {dir}"
+        );
     }
 
     #[test]
     fn test_pkg_manager() {
-        assert_eq!(Platform { os: Os::Linux, arch: Arch::X86_64 }.pkg_manager(), "apt");
-        assert_eq!(Platform { os: Os::MacOS, arch: Arch::Arm64 }.pkg_manager(), "brew");
+        assert_eq!(
+            Platform {
+                os: Os::Linux,
+                arch: Arch::X86_64
+            }
+            .pkg_manager(),
+            "apt"
+        );
+        assert_eq!(
+            Platform {
+                os: Os::MacOS,
+                arch: Arch::Arm64
+            }
+            .pkg_manager(),
+            "brew"
+        );
     }
 
     #[test]
     fn test_whisper_build_flags() {
-        assert_eq!(Platform { os: Os::Linux, arch: Arch::X86_64 }.whisper_build_flags(), "WHISPER_CUBLAS=1");
-        assert_eq!(Platform { os: Os::MacOS, arch: Arch::Arm64 }.whisper_build_flags(), "WHISPER_METAL=1");
-        assert_eq!(Platform { os: Os::Linux, arch: Arch::Aarch64 }.whisper_build_flags(), "WHISPER_COREML=1");
+        assert_eq!(
+            Platform {
+                os: Os::Linux,
+                arch: Arch::X86_64
+            }
+            .whisper_build_flags(),
+            "WHISPER_CUBLAS=1"
+        );
+        assert_eq!(
+            Platform {
+                os: Os::MacOS,
+                arch: Arch::Arm64
+            }
+            .whisper_build_flags(),
+            "WHISPER_METAL=1 WHISPER_COREML=1"
+        );
+        assert_eq!(
+            Platform {
+                os: Os::MacOS,
+                arch: Arch::Aarch64
+            }
+            .whisper_build_flags(),
+            "WHISPER_METAL=1 WHISPER_COREML=1"
+        );
+        assert_eq!(
+            Platform {
+                os: Os::Linux,
+                arch: Arch::Aarch64
+            }
+            .whisper_build_flags(),
+            "WHISPER_COREML=1"
+        );
     }
 
     #[test]
     fn test_display() {
-        let p = Platform { os: Os::Linux, arch: Arch::X86_64 };
+        let p = Platform {
+            os: Os::Linux,
+            arch: Arch::X86_64,
+        };
         assert_eq!(format!("{p}"), "linux-x86_64");
     }
 }
