@@ -1,0 +1,5 @@
+Hello, welcome to the show.
+Today we're going to talk about Rust.
+[SPEAKER_TURN] Thanks for having me.
+Let's dive in.
+Rust is a systems programming language that is memory safe.
