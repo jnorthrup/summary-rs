@@ -124,7 +124,7 @@ install_summary() {
     cargo build --release
     
     log_info "Installing binary..."
-    cp target/release/summary-rs "$BIN_DIR/summary"
+    cp target/release/summarize2-rs "$BIN_DIR/summary"
     chmod +x "$BIN_DIR/summary"
     
     # Cleanup
