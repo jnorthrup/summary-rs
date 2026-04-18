@@ -77,17 +77,7 @@ summary --duration 60 interview.mp3
 5. **Clean**: Processes VTT output to produce clean, readable transcripts
 6. **Output**: Writes `*_cleaned.txt` (formatted transcript) and `*.vtt` (raw output)
 
-## Output Format
-
-The cleaned transcript includes speaker labels and readable formatting:
-
-```
-SPEAKER 1: Let's discuss the quarterly results.
-
-SPEAKER 2: Revenue was up 15% compared to last quarter.
-
-SPEAKER 1: That's excellent news. What drove the growth?
-```
+ 
 
 ## Development
 
